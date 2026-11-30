@@ -49,38 +49,172 @@ const convertLeaveDoc = (doc: any): LeaveRequest => {
   } as LeaveRequest;
 };
 
-// Calculate total leave days between two dates (excludes weekends and holidays)
-// Set includeWeekends=true for extra work (which happens on weekends/holidays)
-export const calculateLeaveDays = (startDate: string, endDate: string, isHalfDay: boolean, holidays: string[] = [], includeWeekends: boolean = false): number => {
+// Return sorted list of valid working dates ('YYYY-MM-DD') within [startDate, endDate]
+// Excludes weekends and holidays unless includeWeekends=true
+export const getWorkingDatesInRange = (
+  startDate: string,
+  endDate: string,
+  holidays: string[] = [],
+  includeWeekends: boolean = false
+): string[] => {
+  if (!startDate || !endDate) return [];
   const start = new Date(startDate + 'T00:00:00');
   const end = new Date(endDate + 'T00:00:00');
-  let days = 0;
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) return [];
 
   const holidaySet = new Set(holidays);
+  const dates: string[] = [];
   const current = new Date(start);
+
   while (current <= end) {
     const dayOfWeek = current.getDay();
-    const dateStr = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
-    if (includeWeekends) {
-      // Count all calendar days (for extra work)
-      days++;
-    } else {
-      // Exclude weekends and holidays
-      if (dayOfWeek !== 0 && dayOfWeek !== 6 && !holidaySet.has(dateStr)) {
-        days++;
-      }
+    const dateStr = toLocalDateStr(current);
+    if (includeWeekends || (dayOfWeek !== 0 && dayOfWeek !== 6 && !holidaySet.has(dateStr))) {
+      dates.push(dateStr);
     }
     current.setDate(current.getDate() + 1);
   }
 
+  return dates;
+};
+
+// Filter, deduplicate, and sort an explicit list of 'YYYY-MM-DD' dates
+export const filterValidLeaveDates = (
+  dates: string[],
+  holidays: string[] = [],
+  includeWeekends: boolean = false
+): string[] => {
+  const holidaySet = new Set(holidays);
+  const unique = Array.from(new Set(dates)).filter(dateStr => {
+    if (includeWeekends) return true;
+    const d = new Date(dateStr + 'T00:00:00');
+    if (isNaN(d.getTime())) return false;
+    const dayOfWeek = d.getDay();
+    return dayOfWeek !== 0 && dayOfWeek !== 6 && !holidaySet.has(dateStr);
+  });
+  return unique.sort();
+};
+
+// Calculate total leave days between two dates (excludes weekends and holidays)
+// Set includeWeekends=true for extra work (which happens on weekends/holidays)
+export const calculateLeaveDays = (startDate: string, endDate: string, isHalfDay: boolean, holidays: string[] = [], includeWeekends: boolean = false): number => {
+  const days = getWorkingDatesInRange(startDate, endDate, holidays, includeWeekends).length;
   return isHalfDay ? 0.5 : days;
 };
 
 // Max comp off days that can be used per month
 export const MAX_COMP_OFF_PER_MONTH = 2;
 
+export interface LeaveSourceBreakdown {
+  compOffToUse: number;
+  annualToUse: number;
+  remainingMonthlyCompOff: number;
+  isValid: boolean;
+  error?: string;
+}
+
+// Compute exact deduction split across Comp Off (max 2/month) and Annual Leave
+export const calculateLeaveBreakdown = (
+  totalDays: number,
+  compOffBalance: number,
+  annualLeaveBalance: number,
+  compOffAlreadyUsedInMonth: number,
+  useCompOff: boolean,
+  useAnnualLeave: boolean
+): LeaveSourceBreakdown => {
+  const remainingMonthlyCompOff = Math.max(0, MAX_COMP_OFF_PER_MONTH - compOffAlreadyUsedInMonth);
+
+  if (!useCompOff && !useAnnualLeave) {
+    return {
+      compOffToUse: 0,
+      annualToUse: 0,
+      remainingMonthlyCompOff,
+      isValid: false,
+      error: 'Please select at least one leave source'
+    };
+  }
+
+  if (totalDays <= 0) {
+    return {
+      compOffToUse: 0,
+      annualToUse: 0,
+      remainingMonthlyCompOff,
+      isValid: true
+    };
+  }
+
+  if (useCompOff && !useAnnualLeave) {
+    if (compOffBalance < totalDays) {
+      return {
+        compOffToUse: 0,
+        annualToUse: 0,
+        remainingMonthlyCompOff,
+        isValid: false,
+        error: `Insufficient Comp Off balance (${compOffBalance} available, ${totalDays} requested). Select Annual Leave as well to cover the rest.`
+      };
+    }
+    if (totalDays > remainingMonthlyCompOff) {
+      return {
+        compOffToUse: 0,
+        annualToUse: 0,
+        remainingMonthlyCompOff,
+        isValid: false,
+        error:
+          `You can only use ${MAX_COMP_OFF_PER_MONTH} comp off days per month ` +
+          `(used/requested: ${compOffAlreadyUsedInMonth}, remaining allowance: ${remainingMonthlyCompOff} day(s)). ` +
+          `Select both Comp Off & Annual Leave to automatically use ${remainingMonthlyCompOff} Comp Off and the rest from Annual Leave.`
+      };
+    }
+    return {
+      compOffToUse: totalDays,
+      annualToUse: 0,
+      remainingMonthlyCompOff,
+      isValid: true
+    };
+  }
+
+  if (!useCompOff && useAnnualLeave) {
+    if (annualLeaveBalance < totalDays) {
+      return {
+        compOffToUse: 0,
+        annualToUse: 0,
+        remainingMonthlyCompOff,
+        isValid: false,
+        error: `Insufficient Annual Leave balance (${annualLeaveBalance} available, ${totalDays} requested).`
+      };
+    }
+    return {
+      compOffToUse: 0,
+      annualToUse: totalDays,
+      remainingMonthlyCompOff,
+      isValid: true
+    };
+  }
+
+  // Both Comp Off and Annual Leave selected -> auto-adjust (up to 2 Comp Off/month, rest from Annual Leave)
+  const compOffToUse = Math.min(compOffBalance, remainingMonthlyCompOff, totalDays);
+  const annualToUse = totalDays - compOffToUse;
+
+  if (annualLeaveBalance < annualToUse) {
+    return {
+      compOffToUse,
+      annualToUse,
+      remainingMonthlyCompOff,
+      isValid: false,
+      error: `Insufficient leave balance: ${compOffToUse} Comp Off + ${annualLeaveBalance} Annual Leave available, but ${totalDays} days requested.`
+    };
+  }
+
+  return {
+    compOffToUse,
+    annualToUse,
+    remainingMonthlyCompOff,
+    isValid: true
+  };
+};
+
 // Get how many comp off days an employee has already used (or requested) in a given month
-export const getCompOffUsedInMonth = async (employeeId: string, monthDate: string): Promise<number> => {
+export const getCompOffUsedInMonth = async (employeeId: string, monthDate: string, excludeLeaveId?: string): Promise<number> => {
   const date = new Date(monthDate + 'T00:00:00');
   const startOfMonth = new Date(date.getFullYear(), date.getMonth(), 1);
   const endOfMonth = new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59);
@@ -93,6 +227,7 @@ export const getCompOffUsedInMonth = async (employeeId: string, monthDate: strin
 
   let used = 0;
   snapshot.docs.forEach(d => {
+    if (excludeLeaveId && d.id === excludeLeaveId) return;
     const data = d.data();
     const status = data.status;
     // Count approved leaves that used comp off, and pending leaves that requested comp off
@@ -119,31 +254,35 @@ export const submitLeaveRequest = async (
 ): Promise<string> => {
   const holidayDates = NATIONAL_HOLIDAYS.map(h => h.date);
   const isExtraWork = formData.leaveType === 'extra_work';
-  const totalDays = isExtraWork
-    ? calculateLeaveDays(formData.startDate, formData.endDate, formData.isHalfDay, [], true)
-    : calculateLeaveDays(formData.startDate, formData.endDate, formData.isHalfDay, holidayDates);
+
+  const validDates = (formData.selectedDates && formData.selectedDates.length > 0)
+    ? filterValidLeaveDates(formData.selectedDates, holidayDates, isExtraWork)
+    : getWorkingDatesInRange(formData.startDate, formData.endDate, holidayDates, isExtraWork);
+
+  const startDateStr = validDates[0] || formData.startDate;
+  const endDateStr = validDates[validDates.length - 1] || formData.endDate;
+  const totalDays = formData.isHalfDay ? 0.5 : validDates.length;
+
+  if (totalDays <= 0) {
+    throw new Error('Selected dates fall on weekends or holidays — no working days.');
+  }
 
   // Validate leave balance (skip for WFH, Saturday Work, Menstrual)
   if (['wfh', 'extra_work', 'menstrual'].indexOf(formData.leaveType) === -1) {
-    const availableCompOff = formData.useCompOff ? employee.compOffBalance : 0;
-    const availableAnnual = formData.useAnnualLeave ? employee.annualLeaveBalance : 0;
+    const compOffAlreadyUsed = formData.useCompOff
+      ? await getCompOffUsedInMonth(employee.uid, startDateStr)
+      : 0;
+    const breakdown = calculateLeaveBreakdown(
+      totalDays,
+      employee.compOffBalance || 0,
+      employee.annualLeaveBalance || 0,
+      compOffAlreadyUsed,
+      formData.useCompOff,
+      formData.useAnnualLeave
+    );
 
-    if (availableCompOff + availableAnnual < totalDays) {
-      throw new Error('Insufficient leave balance for the selected leave sources');
-    }
-
-    // Enforce max 2 comp off days per month
-    if (formData.useCompOff) {
-      const compOffAlreadyUsed = await getCompOffUsedInMonth(employee.uid, formData.startDate);
-      const compOffWanted = Math.min(employee.compOffBalance, totalDays);
-      if (compOffAlreadyUsed + compOffWanted > MAX_COMP_OFF_PER_MONTH) {
-        const remaining = Math.max(0, MAX_COMP_OFF_PER_MONTH - compOffAlreadyUsed);
-        throw new Error(
-          `You can only use ${MAX_COMP_OFF_PER_MONTH} comp off days per month. ` +
-          `You have already used/requested ${compOffAlreadyUsed} this month. ` +
-          `Remaining comp off allowance: ${remaining} day(s).`
-        );
-      }
+    if (!breakdown.isValid) {
+      throw new Error(breakdown.error || 'Insufficient leave balance for the selected leave sources');
     }
   }
 
@@ -187,8 +326,9 @@ export const submitLeaveRequest = async (
     employeeName: employee.name,
     employeeEmail: employee.email,
     leaveType: formData.leaveType,
-    startDate: new Date(formData.startDate + 'T00:00:00'),
-    endDate: new Date(formData.endDate + 'T00:00:00'),
+    startDate: new Date(startDateStr + 'T00:00:00'),
+    endDate: new Date(endDateStr + 'T00:00:00'),
+    selectedDates: validDates,
     totalDays,
     isHalfDay: formData.isHalfDay,
     reason: formData.reason,
@@ -221,8 +361,8 @@ export const submitLeaveRequest = async (
   await sendSlackNotification({
     employeeName: employee.name,
     leaveType: formData.leaveType,
-    startDate: formData.startDate,
-    endDate: formData.endDate,
+    startDate: startDateStr,
+    endDate: endDateStr,
     totalDays,
     status: 'pending_manager',
     timestamp: new Date().toISOString(),
@@ -465,6 +605,22 @@ export const hrApproval = async (
   let annualLeaveUsed = 0;
   let hrOverrideDetails = '';
 
+  // Pre-fetch already-used comp off in that month (excluding this leave)
+  let compOffAlreadyUsedInMonth = 0;
+  if (approved && overrideCompOff === undefined && overrideAnnualLeave === undefined) {
+    const preSnap = await getDoc(doc(db, 'leaves', leaveId));
+    if (preSnap.exists()) {
+      const preLeave = convertLeaveDoc(preSnap);
+      if (preLeave.selectedSources?.compOff) {
+        compOffAlreadyUsedInMonth = await getCompOffUsedInMonth(
+          preLeave.employeeId,
+          toLocalDateStr(preLeave.startDate),
+          leaveId
+        );
+      }
+    }
+  }
+
   await runTransaction(db, async (transaction) => {
     const leaveRef = doc(db, 'leaves', leaveId);
     const leaveDoc = await transaction.get(leaveRef);
@@ -526,7 +682,8 @@ export const hrApproval = async (
       } else {
         if (['menstrual'].indexOf(leaveData.leaveType) === -1) {
           if (leaveData.selectedSources.compOff && empData.compOffBalance > 0) {
-            compOffUsed = Math.min(empData.compOffBalance, remainingDays, MAX_COMP_OFF_PER_MONTH);
+            const remainingMonthlyAllowance = Math.max(0, MAX_COMP_OFF_PER_MONTH - compOffAlreadyUsedInMonth);
+            compOffUsed = Math.min(empData.compOffBalance, remainingDays, remainingMonthlyAllowance);
             remainingDays -= compOffUsed;
           }
 

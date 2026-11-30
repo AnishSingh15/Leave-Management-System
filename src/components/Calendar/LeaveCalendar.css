@@ -247,6 +247,66 @@
   box-shadow: 0 0 4px rgba(220, 38, 38, 0.4);
 }
 
+.cal-legend-dot.selected-dot {
+  background: #2563eb;
+  border-radius: 3px;
+}
+
+/* Interactive selectable calendar cells */
+.cal-clickable {
+  cursor: pointer;
+}
+
+.cal-clickable:hover {
+  background: #dbeafe !important;
+}
+
+.cal-selected {
+  background: #2563eb !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+}
+
+.cal-selected .cal-date-num {
+  color: #ffffff !important;
+  font-weight: 700;
+}
+
+.cal-selected .cal-attend-dot.absent {
+  background: #fecaca;
+}
+
+.cal-selected .cal-attend-dot.present {
+  background: #bbf7d0;
+}
+
+.cal-quick-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.cal-quick-btn {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.cal-quick-btn:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #3b82f6;
+}
+
+.cal-quick-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* Compact mode — for forms */
 .leave-calendar.compact {
   padding: 14px;

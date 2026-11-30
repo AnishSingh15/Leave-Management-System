@@ -1,7 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { format } from 'date-fns';
 import { useAuth } from '../../contexts/AuthContext';
-import { submitLeaveRequest, calculateLeaveDays } from '../../services/leaveService';
+import {
+  submitLeaveRequest,
+  getWorkingDatesInRange,
+  filterValidLeaveDates,
+  getCompOffUsedInMonth,
+  calculateLeaveBreakdown
+} from '../../services/leaveService';
 import { getManagers, getUserById } from '../../services/userService';
 import { LeaveFormData, User } from '../../types';
 import LeaveCalendar, { NATIONAL_HOLIDAYS } from '../Calendar/LeaveCalendar';
@@ -23,7 +30,10 @@ const LeaveForm: React.FC = () => {
   });
 
   const [managers, setManagers] = useState<User[]>([]);
+  const [dateMode, setDateMode] = useState<'range' | 'multiple'>('range');
+  const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [totalDays, setTotalDays] = useState(0);
+  const [compOffUsedInMonth, setCompOffUsedInMonth] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -63,20 +73,82 @@ const LeaveForm: React.FC = () => {
     }
   }, [formData.leaveType, formData.startDate]);
 
-  // Calculate total days when dates change
-  const holidayDates = React.useMemo(() => NATIONAL_HOLIDAYS.map(h => h.date), []);
+  // Calculate working dates and total days when inputs change
+  const holidayDates = useMemo(() => NATIONAL_HOLIDAYS.map(h => h.date), []);
+
   useEffect(() => {
-    if (formData.startDate && formData.endDate) {
-      // Extra work is done on weekends/holidays, so count ALL calendar days
-      const isExtraWork = formData.leaveType === 'extra_work';
-      const days = isExtraWork
-        ? calculateLeaveDays(formData.startDate, formData.endDate, formData.isHalfDay, [], true)
-        : calculateLeaveDays(formData.startDate, formData.endDate, formData.isHalfDay, holidayDates);
-      setTotalDays(days);
+    const isExtraWork = formData.leaveType === 'extra_work';
+    if (dateMode === 'range') {
+      if (formData.startDate && formData.endDate) {
+        const valid = getWorkingDatesInRange(formData.startDate, formData.endDate, holidayDates, isExtraWork);
+        setSelectedDates(valid);
+        setTotalDays(formData.isHalfDay ? (valid.length > 0 ? 0.5 : 0) : valid.length);
+      } else {
+        setSelectedDates([]);
+        setTotalDays(0);
+      }
     } else {
-      setTotalDays(0);
+      const valid = filterValidLeaveDates(selectedDates, holidayDates, isExtraWork);
+      if (valid.length !== selectedDates.length) {
+        setSelectedDates(valid);
+      }
+      setTotalDays(formData.isHalfDay ? (valid.length > 0 ? 0.5 : 0) : valid.length);
     }
-  }, [formData.startDate, formData.endDate, formData.isHalfDay, formData.leaveType, holidayDates]);
+  }, [dateMode, formData.startDate, formData.endDate, formData.isHalfDay, formData.leaveType, holidayDates, selectedDates]);
+
+  // Fetch already-used comp off in the primary month when dates or compOff toggle changes
+  useEffect(() => {
+    const primaryDate = selectedDates[0] || formData.startDate;
+    if (!userData?.uid || !primaryDate || !formData.useCompOff) {
+      setCompOffUsedInMonth(0);
+      return;
+    }
+
+    let cancelled = false;
+    getCompOffUsedInMonth(userData.uid, primaryDate)
+      .then(used => {
+        if (!cancelled) setCompOffUsedInMonth(used);
+      })
+      .catch(err => console.error('Error checking monthly comp off:', err));
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userData?.uid, selectedDates, formData.startDate, formData.useCompOff]);
+
+  const handleToggleCalendarDate = (dateStr: string) => {
+    if (formData.leaveType === 'menstrual') {
+      setFormData(prev => ({ ...prev, startDate: dateStr, endDate: dateStr }));
+      setDateMode('range');
+      return;
+    }
+
+    setDateMode('multiple');
+    setSelectedDates(prev => {
+      const exists = prev.includes(dateStr);
+      const next = exists ? prev.filter(d => d !== dateStr) : [...prev, dateStr];
+      const sorted = next.sort();
+      setFormData(f => ({
+        ...f,
+        startDate: sorted[0] || '',
+        endDate: sorted[sorted.length - 1] || ''
+      }));
+      return sorted;
+    });
+  };
+
+  const handleSelectMultipleCalendarDates = (dates: string[]) => {
+    if (formData.leaveType === 'menstrual') return;
+    const isExtraWork = formData.leaveType === 'extra_work';
+    const valid = filterValidLeaveDates(dates, holidayDates, isExtraWork);
+    setDateMode('multiple');
+    setSelectedDates(valid);
+    setFormData(f => ({
+      ...f,
+      startDate: valid[0] || '',
+      endDate: valid[valid.length - 1] || ''
+    }));
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value, type } = e.target;
@@ -84,28 +156,40 @@ const LeaveForm: React.FC = () => {
     if (type === 'checkbox') {
       const checked = (e.target as HTMLInputElement).checked;
       setFormData(prev => ({ ...prev, [name]: checked }));
-    } else if (type === 'radio') {
-      // Leave source radio: only one can be selected
-      if (name === 'leaveSource') {
-        setFormData(prev => ({
-          ...prev,
-          useCompOff: value === 'compOff',
-          useAnnualLeave: value === 'annualLeave'
-        }));
-      }
     } else {
       setFormData(prev => ({ ...prev, [name]: value }));
     }
   };
 
+  const sourceBreakdown = useMemo(() => {
+    return calculateLeaveBreakdown(
+      totalDays,
+      userData?.compOffBalance || 0,
+      userData?.annualLeaveBalance || 0,
+      compOffUsedInMonth,
+      formData.useCompOff,
+      formData.useAnnualLeave
+    );
+  }, [totalDays, userData?.compOffBalance, userData?.annualLeaveBalance, compOffUsedInMonth, formData.useCompOff, formData.useAnnualLeave]);
+
   const validateForm = (): boolean => {
-    if (!formData.startDate || !formData.endDate) {
-      setError('Please select start and end dates');
+    if (dateMode === 'range') {
+      if (!formData.startDate || !formData.endDate) {
+        setError('Please select start and end dates');
+        return false;
+      }
+
+      if (new Date(formData.startDate) > new Date(formData.endDate)) {
+        setError('End date must be after start date');
+        return false;
+      }
+    } else if (selectedDates.length === 0) {
+      setError('Please select at least one working date on the calendar');
       return false;
     }
 
-    if (new Date(formData.startDate) > new Date(formData.endDate)) {
-      setError('End date must be after start date');
+    if (totalDays <= 0) {
+      setError('Selected dates fall on weekends or holidays — no working days to apply for.');
       return false;
     }
 
@@ -120,17 +204,9 @@ const LeaveForm: React.FC = () => {
     }
 
     // Validate leave source for leave types that deduct balance
-    if (formData.leaveType !== 'wfh' && formData.leaveType !== 'extra_work') {
-      if (!formData.useCompOff && !formData.useAnnualLeave) {
-        setError('Please select at least one leave source');
-        return false;
-      }
-
-      const availableCompOff = formData.useCompOff ? (userData?.compOffBalance || 0) : 0;
-      const availableAnnual = formData.useAnnualLeave ? (userData?.annualLeaveBalance || 0) : 0;
-
-      if (availableCompOff + availableAnnual < totalDays) {
-        setError('Insufficient leave balance for selected sources');
+    if (!['wfh', 'extra_work', 'menstrual'].includes(formData.leaveType)) {
+      if (!sourceBreakdown.isValid) {
+        setError(sourceBreakdown.error || 'Insufficient leave balance for selected sources');
         return false;
       }
     }
@@ -153,7 +229,16 @@ const LeaveForm: React.FC = () => {
         throw new Error('Selected manager not found');
       }
 
-      await submitLeaveRequest(formData, userData, manager);
+      await submitLeaveRequest(
+        {
+          ...formData,
+          startDate: selectedDates[0] || formData.startDate,
+          endDate: selectedDates[selectedDates.length - 1] || formData.endDate,
+          selectedDates
+        },
+        userData,
+        manager
+      );
       setSuccess('Leave request submitted successfully!');
 
       setTimeout(() => {
@@ -201,7 +286,14 @@ const LeaveForm: React.FC = () => {
 
       <div className="card">
         <div className="leave-form-calendar">
-          <LeaveCalendar compact />
+          <LeaveCalendar
+            compact
+            selectable={!isMenstrual}
+            selectedDates={selectedDates}
+            onToggleDate={handleToggleCalendarDate}
+            onSelectDates={handleSelectMultipleCalendarDates}
+            allowWeekends={isExtraWork}
+          />
         </div>
 
         <div className="balance-summary">
@@ -256,34 +348,93 @@ const LeaveForm: React.FC = () => {
             </div>
           </div>
 
-          <div className="form-row">
-            <div className="form-group">
-              <label htmlFor="startDate">{isMenstrual ? 'Date *' : 'Start Date *'}</label>
-              <input
-                type="date"
-                id="startDate"
-                name="startDate"
-                value={formData.startDate}
-                onChange={handleChange}
-                required
-              />
+          {!isMenstrual && (
+            <div className="date-mode-tabs">
+              <button
+                type="button"
+                className={`date-mode-btn ${dateMode === 'range' ? 'active' : ''}`}
+                onClick={() => setDateMode('range')}
+              >
+                📅 Date Range
+              </button>
+              <button
+                type="button"
+                className={`date-mode-btn ${dateMode === 'multiple' ? 'active' : ''}`}
+                onClick={() => setDateMode('multiple')}
+              >
+                ☑️ Pick Multiple Dates (Click Calendar)
+              </button>
             </div>
+          )}
 
-            {!isMenstrual && (
+          {(isMenstrual || dateMode === 'range') ? (
+            <div className="form-row">
               <div className="form-group">
-                <label htmlFor="endDate">End Date *</label>
+                <label htmlFor="startDate">{isMenstrual ? 'Date *' : 'Start Date *'}</label>
                 <input
                   type="date"
-                  id="endDate"
-                  name="endDate"
-                  value={formData.endDate}
+                  id="startDate"
+                  name="startDate"
+                  value={formData.startDate}
                   onChange={handleChange}
-                  min={formData.startDate}
                   required
                 />
               </div>
-            )}
-          </div>
+
+              {!isMenstrual && (
+                <div className="form-group">
+                  <label htmlFor="endDate">End Date *</label>
+                  <input
+                    type="date"
+                    id="endDate"
+                    name="endDate"
+                    value={formData.endDate}
+                    onChange={handleChange}
+                    min={formData.startDate}
+                    required
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="selected-dates-box">
+              <div className="selected-dates-header">
+                <span>Selected Dates ({selectedDates.length}) — click dates on the calendar above</span>
+                {selectedDates.length > 0 && (
+                  <button
+                    type="button"
+                    className="clear-dates-btn"
+                    onClick={() => {
+                      setSelectedDates([]);
+                      setFormData(f => ({ ...f, startDate: '', endDate: '' }));
+                    }}
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+              {selectedDates.length === 0 ? (
+                <p className="help-text" style={{ margin: 0 }}>
+                  Click any working day (or red-dot day) on the calendar above, or use &quot;Select All Red-Dot (Absent) Days&quot;. Weekends and holidays are ignored automatically.
+                </p>
+              ) : (
+                <div className="selected-dates-chips">
+                  {selectedDates.map(d => (
+                    <span key={d} className="date-chip">
+                      {format(new Date(d + 'T00:00:00'), 'MMM dd')}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCalendarDate(d)}
+                        title="Remove date"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="form-row">
             <div className="form-group">
@@ -291,14 +442,14 @@ const LeaveForm: React.FC = () => {
               <div className="total-days-display">
                 {isMenstrual ? '1 day' : `${totalDays} ${totalDays === 1 ? 'day' : 'days'}`}
               </div>
-              {!isMenstrual && formData.startDate && formData.endDate && formData.leaveType === 'extra_work' && (
+              {!isMenstrual && selectedDates.length > 0 && formData.leaveType === 'extra_work' && (
                 <p className="help-text">All calendar days are counted for extra work.</p>
               )}
-              {!isMenstrual && formData.leaveType !== 'extra_work' && formData.startDate && formData.endDate && totalDays === 0 && (
+              {!isMenstrual && formData.leaveType !== 'extra_work' && (formData.startDate || dateMode === 'multiple') && totalDays === 0 && (
                 <p className="help-text" style={{ color: '#e53e3e' }}>Selected dates fall on weekends or holidays — no working days.</p>
               )}
-              {!isMenstrual && formData.leaveType !== 'extra_work' && formData.startDate && formData.endDate && totalDays > 0 && (
-                <p className="help-text">Weekends and holidays are excluded automatically.</p>
+              {!isMenstrual && formData.leaveType !== 'extra_work' && totalDays > 0 && (
+                <p className="help-text">Weekends (Sat/Sun) and national holidays are excluded automatically.</p>
               )}
             </div>
           </div>
@@ -306,14 +457,15 @@ const LeaveForm: React.FC = () => {
           {!noDeduction && (
             <div className="form-group">
               <label>Leave Source *</label>
-              <p className="help-text">Select which balance to deduct from (max 2 comp off per month)</p>
+              <p className="help-text">
+                Select Comp Off, Annual Leave, or <strong>both</strong> to automatically deduct up to 2 Comp Off days/month and the remaining from Annual Leave.
+              </p>
               <div className="checkbox-group">
                 <div className={`checkbox-item ${compOffDisabled ? 'disabled' : ''}`}>
                   <input
-                    type="radio"
+                    type="checkbox"
                     id="useCompOff"
-                    name="leaveSource"
-                    value="compOff"
+                    name="useCompOff"
                     checked={formData.useCompOff}
                     onChange={handleChange}
                     disabled={compOffDisabled}
@@ -325,10 +477,9 @@ const LeaveForm: React.FC = () => {
 
                 <div className={`checkbox-item ${annualLeaveDisabled ? 'disabled' : ''}`}>
                   <input
-                    type="radio"
+                    type="checkbox"
                     id="useAnnualLeave"
-                    name="leaveSource"
-                    value="annualLeave"
+                    name="useAnnualLeave"
                     checked={formData.useAnnualLeave}
                     onChange={handleChange}
                     disabled={annualLeaveDisabled}
@@ -338,6 +489,22 @@ const LeaveForm: React.FC = () => {
                   </label>
                 </div>
               </div>
+
+              {totalDays > 0 && (
+                <div className={`deduction-preview ${sourceBreakdown.isValid ? 'valid' : 'invalid'}`}>
+                  {sourceBreakdown.isValid ? (
+                    <>
+                      📊 <strong>Deduction Split:</strong>{' '}
+                      {sourceBreakdown.compOffToUse > 0 && `${sourceBreakdown.compOffToUse} day(s) from Comp Off`}
+                      {sourceBreakdown.compOffToUse > 0 && sourceBreakdown.annualToUse > 0 && ' + '}
+                      {sourceBreakdown.annualToUse > 0 && `${sourceBreakdown.annualToUse} day(s) from Annual Leave`}
+                      {` = ${totalDays} day(s) total`}
+                    </>
+                  ) : (
+                    <>⚠️ {sourceBreakdown.error}</>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

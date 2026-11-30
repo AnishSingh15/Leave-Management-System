@@ -95,7 +95,9 @@ const LeaveHistory: React.FC = () => {
                   <div className="leave-detail">
                     <span className="detail-label">Dates:</span>
                     <span className="detail-value">
-                      {format(new Date(leave.startDate), 'MMM dd, yyyy')} - {format(new Date(leave.endDate), 'MMM dd, yyyy')}
+                      {leave.selectedDates && leave.selectedDates.length > 0 && leave.selectedDates.length <= 15
+                        ? leave.selectedDates.map(d => format(new Date(d + 'T00:00:00'), 'MMM dd')).join(', ') + ` (${format(new Date(leave.endDate), 'yyyy')})`
+                        : `${format(new Date(leave.startDate), 'MMM dd, yyyy')} - ${format(new Date(leave.endDate), 'MMM dd, yyyy')}`}
                     </span>
                   </div>
                   

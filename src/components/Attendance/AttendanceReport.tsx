@@ -99,12 +99,18 @@ const AttendanceReport: React.FC = () => {
                     leaveMap.set(leave.employeeId, new Map());
                 }
                 const empMap = leaveMap.get(leave.employeeId)!;
-                // Mark each date in the leave range
-                let ld = new Date(leave.startDate);
-                const le = new Date(leave.endDate);
-                while (ld <= le) {
-                    empMap.set(format(ld, 'yyyy-MM-dd'), leaveTypes[leave.leaveType] || leave.leaveType);
-                    ld = addDays(ld, 1);
+                if (leave.selectedDates && leave.selectedDates.length > 0) {
+                    leave.selectedDates.forEach(dateStr => {
+                        empMap.set(dateStr, leaveTypes[leave.leaveType] || leave.leaveType);
+                    });
+                } else {
+                    // Mark each date in the leave range
+                    let ld = new Date(leave.startDate);
+                    const le = new Date(leave.endDate);
+                    while (ld <= le) {
+                        empMap.set(format(ld, 'yyyy-MM-dd'), leaveTypes[leave.leaveType] || leave.leaveType);
+                        ld = addDays(ld, 1);
+                    }
                 }
             });
 

@@ -43,13 +43,27 @@ export const NATIONAL_HOLIDAYS: { date: string; name: string }[] = [
 
 interface LeaveCalendarProps {
   compact?: boolean; // smaller version for forms
+  selectable?: boolean;
+  selectedDates?: string[];
+  onToggleDate?: (dateStr: string) => void;
+  onSelectDates?: (dates: string[]) => void;
+  allowWeekends?: boolean;
 }
 
-const LeaveCalendar: React.FC<LeaveCalendarProps> = ({ compact = false }) => {
+const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
+  compact = false,
+  selectable = false,
+  selectedDates = [],
+  onToggleDate,
+  onSelectDates,
+  allowWeekends = false
+}) => {
   const { userData } = useAuth();
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [attendanceMap, setAttendanceMap] = useState<Map<string, AttendanceRecord>>(new Map());
   const [loadingAttendance, setLoadingAttendance] = useState(false);
+
+  const selectedSet = useMemo(() => new Set(selectedDates), [selectedDates]);
 
   const holidayMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -80,16 +94,43 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({ compact = false }) => {
     fetchAttendance();
   }, [userData?.uid, currentMonth]);
 
+  const handleSelectAbsentInMonth = () => {
+    if (!onSelectDates) return;
+    const monthStart = startOfMonth(currentMonth);
+    const monthEnd = endOfMonth(monthStart);
+    const todayStart = startOfDay(new Date());
+    const absentDates: string[] = [];
+
+    let d = monthStart;
+    while (d <= monthEnd) {
+      const dateStr = format(d, 'yyyy-MM-dd');
+      const holiday = holidayMap.get(dateStr);
+      const weekend = isWeekend(d);
+      const today = isToday(d);
+      const isPastDay = isBefore(startOfDay(d), todayStart);
+      const isPresent = attendanceMap.has(dateStr);
+
+      if (isPastDay && !today && !weekend && !holiday && !isPresent) {
+        absentDates.push(dateStr);
+      }
+      d = addDays(d, 1);
+    }
+
+    // Merge with any already-selected dates from other months
+    const merged = Array.from(new Set([...selectedDates, ...absentDates])).sort();
+    onSelectDates(merged);
+  };
+
   const renderHeader = () => (
     <div className="cal-header">
-      <button className="cal-nav-btn" onClick={() => setCurrentMonth(subMonths(currentMonth, 1))}>
+      <button type="button" className="cal-nav-btn" onClick={() => setCurrentMonth(subMonths(currentMonth, 1))}>
         ‹
       </button>
       <h3 className="cal-month-title">
         {format(currentMonth, 'MMMM yyyy')}
         {loadingAttendance && <span className="cal-loading-dot" title="Loading attendance…"> ●</span>}
       </h3>
-      <button className="cal-nav-btn" onClick={() => setCurrentMonth(addMonths(currentMonth, 1))}>
+      <button type="button" className="cal-nav-btn" onClick={() => setCurrentMonth(addMonths(currentMonth, 1))}>
         ›
       </button>
     </div>
@@ -134,6 +175,9 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({ compact = false }) => {
         // Absent = past weekday in this month, not a holiday, not a weekend, and no attendance record
         const isAbsent = inMonth && isPastDay && !today && !weekend && !holiday && !isPresent;
 
+        const isSelected = selectedSet.has(dateStr);
+        const isClickable = selectable && inMonth && (allowWeekends || (!weekend && !holiday));
+
         let cellClass = 'cal-cell';
         if (!inMonth) cellClass += ' cal-outside';
         if (weekend && inMonth) cellClass += ' cal-weekend';
@@ -141,15 +185,23 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({ compact = false }) => {
         if (today) cellClass += ' cal-today';
         if (isPresent && inMonth) cellClass += ' cal-present';
         if (isAbsent) cellClass += ' cal-absent';
+        if (isClickable) cellClass += ' cal-clickable';
+        if (isSelected && inMonth) cellClass += ' cal-selected';
 
         let tooltipText = '';
         if (holiday && inMonth) tooltipText = holiday;
         else if (weekend && inMonth) tooltipText = 'Weekend';
         if (isPresent && inMonth) tooltipText = tooltipText ? `${tooltipText} · Present` : 'Present';
         else if (isAbsent) tooltipText = tooltipText ? `${tooltipText} · Absent` : 'Absent';
+        if (isClickable) tooltipText = tooltipText ? `${tooltipText} (Click to ${isSelected ? 'deselect' : 'select'})` : 'Click to select';
 
         days.push(
-          <div key={dateStr} className={cellClass} title={tooltipText}>
+          <div
+            key={dateStr}
+            className={cellClass}
+            title={tooltipText}
+            onClick={() => isClickable && onToggleDate?.(dateStr)}
+          >
             <span className="cal-date-num">{format(day, 'd')}</span>
             {holiday && inMonth && !compact && (
               <span className="cal-holiday-name">{holiday}</span>
@@ -199,7 +251,24 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({ compact = false }) => {
         <span className="cal-legend-item">
           <span className="cal-legend-dot absent-dot"></span> Absent
         </span>
+        {selectable && (
+          <span className="cal-legend-item">
+            <span className="cal-legend-dot selected-dot"></span> Selected
+          </span>
+        )}
       </div>
+      {selectable && onSelectDates && !allowWeekends && (
+        <div className="cal-quick-actions">
+          <button
+            type="button"
+            className="cal-quick-btn"
+            onClick={handleSelectAbsentInMonth}
+            disabled={loadingAttendance}
+          >
+            Select All Red-Dot (Absent) Days in {format(currentMonth, 'MMM')}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

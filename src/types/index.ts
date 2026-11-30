@@ -37,6 +37,7 @@ export interface LeaveRequest {
   leaveType: LeaveType;
   startDate: Date;
   endDate: Date;
+  selectedDates?: string[];
   totalDays: number;
   isHalfDay: boolean;
   reason: string;
@@ -93,6 +94,7 @@ export interface LeaveFormData {
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
+  selectedDates?: string[];
   reason: string;
   isHalfDay: boolean;
   managerId: string;

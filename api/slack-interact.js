@@ -297,7 +297,7 @@ export default async function handler(req, res) {
           let remaining = ld.totalDays;
 
           if (ld.selectedSources?.compOff && emp.compOffBalance > 0) {
-            compOffUsed = Math.min(emp.compOffBalance, remaining);
+            compOffUsed = Math.min(emp.compOffBalance, remaining, 2);
             remaining -= compOffUsed;
           }
           if (ld.selectedSources?.annualLeave && remaining > 0) {
