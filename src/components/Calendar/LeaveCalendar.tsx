@@ -265,7 +265,7 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
             onClick={handleSelectAbsentInMonth}
             disabled={loadingAttendance}
           >
-            Select All Red-Dot (Absent) Days in {format(currentMonth, 'MMM')}
+            Select All Absent Days in {format(currentMonth, 'MMM')}
           </button>
         </div>
       )}

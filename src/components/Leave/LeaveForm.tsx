@@ -32,7 +32,6 @@ const LeaveForm: React.FC = () => {
   const [managers, setManagers] = useState<User[]>([]);
   const [dateMode, setDateMode] = useState<'range' | 'multiple'>('range');
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
-  const [totalDays, setTotalDays] = useState(0);
   const [compOffUsedInMonth, setCompOffUsedInMonth] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -77,24 +76,29 @@ const LeaveForm: React.FC = () => {
   const holidayDates = useMemo(() => NATIONAL_HOLIDAYS.map(h => h.date), []);
 
   useEffect(() => {
+    if (dateMode !== 'range') return;
     const isExtraWork = formData.leaveType === 'extra_work';
-    if (dateMode === 'range') {
-      if (formData.startDate && formData.endDate) {
-        const valid = getWorkingDatesInRange(formData.startDate, formData.endDate, holidayDates, isExtraWork);
-        setSelectedDates(valid);
-        setTotalDays(formData.isHalfDay ? (valid.length > 0 ? 0.5 : 0) : valid.length);
-      } else {
-        setSelectedDates([]);
-        setTotalDays(0);
-      }
+    if (formData.startDate && formData.endDate) {
+      const valid = getWorkingDatesInRange(formData.startDate, formData.endDate, holidayDates, isExtraWork);
+      setSelectedDates(valid);
     } else {
-      const valid = filterValidLeaveDates(selectedDates, holidayDates, isExtraWork);
-      if (valid.length !== selectedDates.length) {
-        setSelectedDates(valid);
-      }
-      setTotalDays(formData.isHalfDay ? (valid.length > 0 ? 0.5 : 0) : valid.length);
+      setSelectedDates(prev => (prev.length === 0 ? prev : []));
     }
-  }, [dateMode, formData.startDate, formData.endDate, formData.isHalfDay, formData.leaveType, holidayDates, selectedDates]);
+  }, [dateMode, formData.startDate, formData.endDate, formData.leaveType, holidayDates]);
+
+  useEffect(() => {
+    if (dateMode !== 'multiple') return;
+    const isExtraWork = formData.leaveType === 'extra_work';
+    setSelectedDates(prev => {
+      const valid = filterValidLeaveDates(prev, holidayDates, isExtraWork);
+      return valid.length === prev.length ? prev : valid;
+    });
+  }, [dateMode, formData.leaveType, holidayDates]);
+
+  const totalDays = useMemo(() => {
+    if (selectedDates.length === 0) return 0;
+    return formData.isHalfDay ? 0.5 : selectedDates.length;
+  }, [selectedDates.length, formData.isHalfDay]);
 
   // Fetch already-used comp off in the primary month when dates or compOff toggle changes
   useEffect(() => {
@@ -415,7 +419,7 @@ const LeaveForm: React.FC = () => {
               </div>
               {selectedDates.length === 0 ? (
                 <p className="help-text" style={{ margin: 0 }}>
-                  Click any working day (or red-dot day) on the calendar above, or use &quot;Select All Red-Dot (Absent) Days&quot;. Weekends and holidays are ignored automatically.
+                  Click any working day on the calendar above, or use &quot;Select All Absent Days&quot;. Weekends and holidays are ignored automatically.
                 </p>
               ) : (
                 <div className="selected-dates-chips">
