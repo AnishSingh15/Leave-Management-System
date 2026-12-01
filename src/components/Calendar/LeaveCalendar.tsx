@@ -15,6 +15,7 @@ import {
   startOfDay
 } from 'date-fns';
 import { getUserAttendanceHistory } from '../../services/attendanceService';
+import { getEmployeeLeaves } from '../../services/leaveService';
 import { AttendanceRecord } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import './LeaveCalendar.css';
@@ -61,6 +62,7 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
   const { userData } = useAuth();
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [attendanceMap, setAttendanceMap] = useState<Map<string, AttendanceRecord>>(new Map());
+  const [approvedLeaveMap, setApprovedLeaveMap] = useState<Map<string, string>>(new Map());
   const [loadingAttendance, setLoadingAttendance] = useState(false);
 
   const selectedSet = useMemo(() => new Set(selectedDates), [selectedDates]);
@@ -94,6 +96,53 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
     fetchAttendance();
   }, [userData?.uid, currentMonth]);
 
+  // Fetch user's approved leaves to highlight them on the calendar
+  useEffect(() => {
+    if (!userData?.uid) {
+      setApprovedLeaveMap(new Map());
+      return;
+    }
+
+    const leaveTypeLabels: Record<string, string> = {
+      earned: 'Earned Leave',
+      casual: 'Casual Leave',
+      paid: 'Paid Leave',
+      comp_off: 'Comp Off',
+      wfh: 'WFH',
+      menstrual: 'Menstrual Leave'
+    };
+
+    const fetchApprovedLeaves = async () => {
+      try {
+        const leaves = await getEmployeeLeaves(userData.uid);
+        const map = new Map<string, string>();
+        leaves
+          .filter(l => l.status === 'approved' && l.leaveType !== 'extra_work')
+          .forEach(leave => {
+            const label = leaveTypeLabels[leave.leaveType] || 'Leave';
+            if (leave.selectedDates && leave.selectedDates.length > 0) {
+              leave.selectedDates.forEach(dateStr => map.set(dateStr, label));
+            } else {
+              let d = startOfDay(new Date(leave.startDate));
+              const end = startOfDay(new Date(leave.endDate));
+              while (d <= end) {
+                const dateStr = format(d, 'yyyy-MM-dd');
+                if (!isWeekend(d) && !holidayMap.has(dateStr)) {
+                  map.set(dateStr, label);
+                }
+                d = addDays(d, 1);
+              }
+            }
+          });
+        setApprovedLeaveMap(map);
+      } catch (err) {
+        console.error('Error fetching approved leaves for calendar:', err);
+      }
+    };
+
+    fetchApprovedLeaves();
+  }, [userData?.uid, holidayMap]);
+
   const handleSelectAbsentInMonth = () => {
     if (!onSelectDates) return;
     const monthStart = startOfMonth(currentMonth);
@@ -109,8 +158,9 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
       const today = isToday(d);
       const isPastDay = isBefore(startOfDay(d), todayStart);
       const isPresent = attendanceMap.has(dateStr);
+      const isOnLeave = approvedLeaveMap.has(dateStr);
 
-      if (isPastDay && !today && !weekend && !holiday && !isPresent) {
+      if (isPastDay && !today && !weekend && !holiday && !isPresent && !isOnLeave) {
         absentDates.push(dateStr);
       }
       d = addDays(d, 1);
@@ -169,11 +219,13 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
         const today = isToday(day);
         const isPastDay = isBefore(startOfDay(day), todayStart);
 
-        // Attendance status for this day
+        // Attendance & approved leave status for this day
         const attendanceRecord = inMonth ? attendanceMap.get(dateStr) : undefined;
         const isPresent = !!attendanceRecord;
-        // Absent = past weekday in this month, not a holiday, not a weekend, and no attendance record
-        const isAbsent = inMonth && isPastDay && !today && !weekend && !holiday && !isPresent;
+        const approvedLeave = inMonth ? approvedLeaveMap.get(dateStr) : undefined;
+        const isOnLeave = !!approvedLeave && !isPresent;
+        // Absent = past weekday in this month, not a holiday, not a weekend, not on approved leave, and no attendance record
+        const isAbsent = inMonth && isPastDay && !today && !weekend && !holiday && !isPresent && !isOnLeave;
 
         const isSelected = selectedSet.has(dateStr);
         const isClickable = selectable && inMonth && (allowWeekends || (!weekend && !holiday));
@@ -184,6 +236,7 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
         if (holiday && inMonth) cellClass += ' cal-holiday';
         if (today) cellClass += ' cal-today';
         if (isPresent && inMonth) cellClass += ' cal-present';
+        if (isOnLeave && inMonth) cellClass += ' cal-on-leave';
         if (isAbsent) cellClass += ' cal-absent';
         if (isClickable) cellClass += ' cal-clickable';
         if (isSelected && inMonth) cellClass += ' cal-selected';
@@ -192,6 +245,7 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
         if (holiday && inMonth) tooltipText = holiday;
         else if (weekend && inMonth) tooltipText = 'Weekend';
         if (isPresent && inMonth) tooltipText = tooltipText ? `${tooltipText} · Present` : 'Present';
+        else if (isOnLeave && inMonth) tooltipText = tooltipText ? `${tooltipText} · ${approvedLeave} (Approved)` : `${approvedLeave} (Approved)`;
         else if (isAbsent) tooltipText = tooltipText ? `${tooltipText} · Absent` : 'Absent';
         if (isClickable) tooltipText = tooltipText ? `${tooltipText} (Click to ${isSelected ? 'deselect' : 'select'})` : 'Click to select';
 
@@ -209,8 +263,11 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
             {holiday && inMonth && compact && (
               <span className="cal-holiday-dot" title={holiday}>•</span>
             )}
-            {/* Attendance indicator dot */}
-            {inMonth && !weekend && !holiday && isPastDay && !today && (
+            {/* Attendance / Leave indicator dot */}
+            {inMonth && !weekend && !holiday && isOnLeave && (
+              <span className="cal-attend-dot on-leave" />
+            )}
+            {inMonth && !weekend && !holiday && !isOnLeave && isPastDay && !today && (
               <span className={`cal-attend-dot ${isPresent ? 'present' : 'absent'}`} />
             )}
           </div>
@@ -250,6 +307,9 @@ const LeaveCalendar: React.FC<LeaveCalendarProps> = ({
         </span>
         <span className="cal-legend-item">
           <span className="cal-legend-dot absent-dot"></span> Absent
+        </span>
+        <span className="cal-legend-item">
+          <span className="cal-legend-dot leave-dot"></span> On Leave
         </span>
         {selectable && (
           <span className="cal-legend-item">

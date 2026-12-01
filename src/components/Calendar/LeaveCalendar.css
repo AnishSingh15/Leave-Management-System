@@ -252,6 +252,26 @@
   border-radius: 3px;
 }
 
+.cal-legend-dot.leave-dot {
+  background: #9333ea;
+  border-radius: 50%;
+  box-shadow: 0 0 4px rgba(147, 51, 234, 0.4);
+}
+
+/* Approved Leave day */
+.cal-on-leave {
+  background: #f3e8ff;
+}
+
+.cal-on-leave .cal-date-num {
+  color: #7e22ce;
+  font-weight: 600;
+}
+
+.cal-attend-dot.on-leave {
+  background: #9333ea;
+}
+
 /* Interactive selectable calendar cells */
 .cal-clickable {
   cursor: pointer;
